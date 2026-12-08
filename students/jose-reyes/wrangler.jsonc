@@ -1,0 +1,10 @@
+// Ajustes de Cloudflare para la página de José Ángel Reyes Cañada.
+{
+  "name": "mai500jrc",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    // Esta carpeta es el sitio web. Lo que está en .assetsignore NO se publica.
+    "directory": "./"
+  }
+}
