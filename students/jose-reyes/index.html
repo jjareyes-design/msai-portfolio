@@ -11,6 +11,18 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../../assets/style.css">
+
+<!-- Marca la página cuando se ve en el sitio de la clase (github.io), no en mi dirección de Cloudflare. -->
+<script>
+  if (/\.github\.io$/.test(location.hostname)) document.documentElement.classList.add('class-site');
+</script>
+<style>
+  /* Solo en el sitio de la clase: la línea del asistente se muestra... */
+  .class-site-only { display: none; }
+  .class-site .class-site-only { display: block; margin: -6px 0 18px; font-weight: 600; }
+  /* ...y cualquier formulario de contacto o cuadro de chat se esconde. */
+  .class-site .contact-form, .class-site .chat-box { display: none !important; }
+</style>
 </head>
 <body>
 
@@ -44,6 +56,7 @@
     <main>
       <!-- EDIT 1 — and here -->
       <h1>José Ángel Reyes Cañada</h1>
+      <p class="class-site-only"><a href="https://mai500jrc.j-jareyes.workers.dev">Write to me, or ask my assistant ›</a></p>
 
       <!-- ===== EDIT 4 of 5 — done ===== -->
       <p class="quote">
