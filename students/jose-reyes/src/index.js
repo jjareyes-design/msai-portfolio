@@ -24,6 +24,8 @@ const MAX_CHAT_MESSAGE = 500;   // caracteres por mensaje del visitante
 const MAX_REPLY_WORDS = 150;    // palabras por respuesta
 const MAX_CHAT_MESSAGES = 10;   // mensajes del visitante en una conversación
 const MAX_MODEL_TURN = 2000;    // caracteres de una respuesta anterior que vuelve en el historial
+const DAILY_CAP = 50; // tope diario de respuestas para todo el sitio
+const DAILY_CAP_MESSAGE = "El asistente ya respondió todo lo que podía hoy. Vuelve mañana o usa el formulario de contacto.";
 const MAX_BODY_BYTES = 30000; // tope de seguridad para todo el envío
 
 function reply(status, text) {
@@ -278,6 +280,19 @@ function limitWords(text, max) {
   return cut.replace(/[,;:\s]+$/, "") + "…";
 }
 
+// Tope diario para todo el sitio. El contador vive en KV (CHAT_COUNT); la clave es la fecha de
+// hoy en Puerto Rico. Devuelve true si todavía se puede responder (y ya suma 1), o false si se
+// llegó al tope. Nota: KV no es atómico, así que con muchos mensajes a la vez el conteo puede
+// quedarse unos pocos por debajo; para este uso es suficiente.
+async function takeDailySlot(env) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Puerto_Rico" }).format(new Date()); // 2026-12-10
+  const used = parseInt((await env.CHAT_COUNT.get(today)) ?? "0", 10) || 0;
+  if (used >= DAILY_CAP) return false;
+  // La clave se borra sola a los 2 días.
+  await env.CHAT_COUNT.put(today, String(used + 1), { expirationTtl: 172800 });
+  return true;
+}
+
 const FAIL = "Something went wrong. Please try again.";
 
 export default {
@@ -290,6 +305,8 @@ export default {
       if (result.problem) return reply(result.problem[0], result.problem[1]);
       const started = Date.now();
       try {
+        // Antes de llamar al modelo: revisar el tope diario.
+        if (!(await takeDailySlot(env))) return reply(429, DAILY_CAP_MESSAGE);
         return reply(200, await askGemini(env, url.origin, result.messages));
       } catch (err) {
         // El visitante solo ve FAIL; el motivo real queda en los registros de Cloudflare.
