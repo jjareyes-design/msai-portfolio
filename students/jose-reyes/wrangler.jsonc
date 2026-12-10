@@ -7,6 +7,10 @@
   "compatibility_date": "2026-12-01",
   "assets": {
     // Esta carpeta es el sitio web. Lo que está en .assetsignore NO se publica.
-    "directory": "./"
-  }
+    "directory": "./",
+    // Permite que el Worker lea mi propia página para dársela al chat.
+    "binding": "ASSETS"
+  },
+  // Los archivos .md de knowledge se empaquetan como texto dentro del Worker.
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }]
 }
