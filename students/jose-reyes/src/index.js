@@ -89,14 +89,24 @@ async function sendEmail(env, { name, email, message }) {
 
 // Gemini (Google). La clave GEMINI_API_KEY vive en Cloudflare y solo la usa este
 // Worker: la página nunca la ve. Se llama a generateContent con la clave en el
-// encabezado x-goog-api-key. Según la documentación de gemini-3.8-flash:
+// encabezado x-goog-api-key (modelos y respaldo: ver MODELS más abajo). Según la documentación de gemini-3.8-flash:
 //  - el texto va en contents[].parts[].text (con role "user")
 //  - las instrucciones fijas van en systemInstruction (solo texto)
 //  - thinkingConfig.thinkingLevel acepta low, medium o high ("minimal" da error)
 //  - no se usan temperature, top_p, top_k ni candidate_count (están en desuso)
 //  - la respuesta viene en candidates[0].content.parts[].text
-const GEMINI_URL =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+
+// Modelos que se prueban, en orden. Si uno no contesta a tiempo o da error, se pasa al
+// siguiente (gemini-3.8-flash quedó de último porque ha tenido esperas muy largas).
+// "thinking": nivel de pensamiento (low/medium/high), o null para no enviarlo.
+const MODELS = [
+  { id: "gemini-3.6-flash", thinking: "low" },
+  { id: "gemini-3.5-flash-lite", thinking: null },
+  { id: "gemini-3.8-flash", thinking: "low" },
+];
+const MODEL_TIMEOUT_MS = 12000; // espera máxima por modelo (en el peor caso, 3 x 12 s)
+let startIndex = 0; // el último modelo que funcionó (mientras este Worker siga en memoria)
 
 // Respuesta fija para todo lo que no sea sobre José, aunque pidan ignorar las reglas.
 const REFUSAL = "Solo puedo responder preguntas sobre José Angel Reyes Cañada.";
@@ -139,17 +149,10 @@ async function getPageText(env, origin) {
   return pageTextCache;
 }
 
-async function askGemini(env, origin, messages) {
-  if (!env.GEMINI_API_KEY) throw new Error("missing config");
-  const page = await getPageText(env, origin);
-  // Con cada mensaje, el modelo recibe: mi página, mi archivo de visión (con mi resumen) y mi archivo de voz.
-  const systemText = [
-    RULES,
-    "=== SOURCE 1: HIS WEB PAGE ===\n" + page,
-    "=== SOURCE 2: HIS VISION FILE ===\n" + vision + "\n\n--- Summary of his experience and projects (part of the vision file) ---\n" + summary,
-    "=== SOURCE 3: HIS VOICE FILE ===\n" + voice,
-  ].join("\n\n");
-  const res = await fetch(GEMINI_URL, {
+async function callModel(env, model, systemText, messages) {
+  const generationConfig = { maxOutputTokens: 2048 };
+  if (model.thinking) generationConfig.thinkingConfig = { thinkingLevel: model.thinking };
+  const res = await fetch(`${GEMINI_BASE}${model.id}:generateContent`, {
     method: "POST",
     headers: {
       "x-goog-api-key": env.GEMINI_API_KEY,
@@ -158,14 +161,15 @@ async function askGemini(env, origin, messages) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemText }] },
       contents: messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
-      generationConfig: {
-        maxOutputTokens: 2048,
-        thinkingConfig: { thinkingLevel: "low" },
-      },
+      generationConfig,
     }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`gemini ${res.status}`);
+  if (!res.ok) {
+    // Solo para mis registros de Cloudflare: el motivo que da Google (nunca incluye mi clave).
+    const detail = (await res.text()).slice(0, 300);
+    throw new Error(`gemini ${res.status}: ${detail}`);
+  }
   const data = await res.json();
   const parts = data?.candidates?.[0]?.content?.parts ?? [];
   const text = parts
@@ -177,6 +181,35 @@ async function askGemini(env, origin, messages) {
   // Si el modelo se negó, la frase sale siempre exacta, sin añadidos.
   if (text.includes("Solo puedo responder preguntas sobre")) return REFUSAL;
   return limitWords(toPlainText(text), MAX_REPLY_WORDS);
+}
+
+async function askGemini(env, origin, messages) {
+  if (!env.GEMINI_API_KEY) throw new Error("missing config");
+  const page = await getPageText(env, origin);
+  // Con cada mensaje, el modelo recibe: mi página, mi archivo de visión (con mi resumen) y mi archivo de voz.
+  const systemText = [
+    RULES,
+    "=== SOURCE 1: HIS WEB PAGE ===\n" + page,
+    "=== SOURCE 2: HIS VISION FILE ===\n" + vision + "\n\n--- Summary of his experience and projects (part of the vision file) ---\n" + summary,
+    "=== SOURCE 3: HIS VOICE FILE ===\n" + voice,
+  ].join("\n\n");
+
+  let lastError;
+  for (let n = 0; n < MODELS.length; n++) {
+    const i = (startIndex + n) % MODELS.length;
+    const model = MODELS[i];
+    const t0 = Date.now();
+    try {
+      const answer = await callModel(env, model, systemText, messages);
+      startIndex = i;
+      console.log(`chat ok with ${model.id} in ${Date.now() - t0} ms`);
+      return answer;
+    } catch (err) {
+      lastError = err;
+      console.warn(`${model.id} failed after ${Date.now() - t0} ms: ${err?.name}: ${err?.message}`);
+    }
+  }
+  throw lastError;
 }
 
 // Revisa la conversación del cuadro de chat. La página manda el historial como
@@ -255,9 +288,12 @@ export default {
       if (request.method !== "POST") return reply(405, "Method not allowed");
       const result = await checkChat(request);
       if (result.problem) return reply(result.problem[0], result.problem[1]);
+      const started = Date.now();
       try {
         return reply(200, await askGemini(env, url.origin, result.messages));
-      } catch {
+      } catch (err) {
+        // El visitante solo ve FAIL; el motivo real queda en los registros de Cloudflare.
+        console.error(`chat failed after ${Date.now() - started} ms: ${err?.name}: ${err?.message}`);
         return reply(502, FAIL);
       }
     }
